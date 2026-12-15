@@ -36,8 +36,9 @@ It enforces, in order:
 
 1. fast-forward local `main` to `origin/main`
 2. `git fetch upstream`; exits early when there is nothing new
-3. **Pre-merge audit** (`scripts/audit-upstream.sh --range HEAD..upstream/main`):
-   static scan of the incoming diff — code-execution primitives
+3. **Pre-merge audit** (`scripts/audit-upstream.sh --range`, which uses
+   `merge-base..upstream/main`): static scan of the incoming diff —
+   code-execution primitives
    (eval/Function/child_process/exec/spawn/vm), unexpected network hosts
    (Google API + npm/github/localhost allowlist), TLS-verification bypass,
    hardcoded credentials (incl. `GOOGLE_CLIENT_ID/SECRET`), base64 blobs,

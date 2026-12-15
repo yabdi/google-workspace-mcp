@@ -83,7 +83,8 @@ git log --oneline HEAD..upstream/main | sed 's/^/    /' | tee -a "$LOG_FILE"
 
 # ── 3. PRE-MERGE AUDIT GATE ─────────────────────────────────────────────────
 log "PRE-MERGE AUDIT GATE: static scan of incoming diff..."
-if ! ./scripts/audit-upstream.sh --range "HEAD..upstream/main" 2>&1 | tee -a "$LOG_FILE"; then
+AUDIT_RANGE="$(git merge-base HEAD upstream/main)..upstream/main"
+if ! ./scripts/audit-upstream.sh --range "$AUDIT_RANGE" 2>&1 | tee -a "$LOG_FILE"; then
   notify "google-workspace fork: sync BLOCKED (pre-merge audit)" \
     "$NEW new upstream commit(s) failed the pre-merge security audit. See $LOG_FILE"
   log "ABORT: pre-merge audit failed — nothing merged, nothing pushed"
