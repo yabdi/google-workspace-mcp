@@ -80,9 +80,13 @@ quoted literal to `password`/`secret`/`token`/`api_key`/`GOOGLE_CLIENT_*`/
 (`ghp_`, `AIza`, `AKIA`, `xox[baprs]-`) — and negates explicit declarations
 (`password: false`, `passwordless`, `no <THING>TOKEN`, `no secret`). It does not
 flag every added line that mentions "token"/"secret": upstream's token-service
-ADRs and tests (`authenticateAccount('id', 'secret', …)`) legitimately do. If a
-sync blocks on a new false positive, extend the negation or the shape list in
-`audit-upstream.sh` rather than bypassing the gate.
+ADRs and tests (`authenticateAccount('id', 'secret', …)`) legitimately do. Test
+fixtures that set the exact dummy values (`test-secret`, `test-id`,
+`client-id`, `client-secret`, `refresh-new`, `after-invalidate`,
+`before-invalidate`) are ignored only inside test files; a production
+assignment or a real value still trips the gate. If a sync blocks on a new
+false positive, extend the negation or the shape list in `audit-upstream.sh`
+rather than bypassing the gate.
 
 ## How the server is launched
 

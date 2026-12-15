@@ -60,13 +60,16 @@ that upstream should **not** be asked to adopt without discussion. If a future
 audit-gated sync ever conflicts with one, the deviation wins; resolve the
 conflict by hand and keep this note updated.
 
-- **Drive `share` notifies by email by default.** Upstream sets
-  `sendNotificationEmail=false` on every user/group share
-  (`src/services/drive/patch.ts`), so the "X shared a document with you" email
-  never goes out and the invitee is never told. This fork keeps Google's
-  default (send), with an explicit `sendNotificationEmail: false` param on
-  `manage_drive share` to opt out. Motivated by a real miss: Hamza was granted
-  `writer` on a doc and never received the link.
+- **Drive `share` notifies by email by default.** Upstream v4.10.0 added a
+  `notify` param with default `false`, so the "X shared a document with you"
+  email never goes out unless asked and the invitee is never told. This fork
+  keeps Google's default (send), with an explicit `sendNotificationEmail:
+  false` (or `notify: false`) opt-out and an `emailMessage` param. `notify` is
+  accepted as an alias for `sendNotificationEmail`; `sendNotificationEmail`
+  wins when both are supplied. Under the draft-only-email safety policy an
+  omitted notification is downgraded to `false`, and an explicit `true` is
+  refused. Motivated by a real miss: Hamza was granted `writer` on a doc and
+  never received the link.
 
 ## Former local enhancements (now upstream)
 
@@ -81,12 +84,13 @@ PRs #189/#190, now merged upstream and adopted in this fork via the sync
 - `share` `emailMessage` — merged into the local `share` deviation below (upstream
   did not adopt the `emailMessage` param or the notify-by-default behavior).
 
-## Local feature (calendar `sendUpdates`, no upstream PR yet)
+## Calendar `sendUpdates` — now upstream
 
-`manage_calendar create`/`update` and the scratchpad `calendar_event` adapter accept a
-`sendUpdates` param (`all` | `externalOnly` | `none`) choosing who gets notification
-emails about the event. Committed locally and kept in this fork; deliberately **not**
-opened upstream yet.
+Upstream v4.10.0 added `sendUpdates` on calendar writes (PR #230), so the
+v4.11.0 sync adopted upstream's implementation (`sendUpdatesParam`, default
+`all`, draft-only-email handling). The fork now keeps only the extra
+`**Invites:** …` line in the `create` response; the parameter itself is no
+longer a local deviation.
 
 ## Local feature (static access token, no upstream PR)
 
@@ -133,3 +137,4 @@ upstream, not this fork's scripts.
 |------|----------|-----------|--------|
 | 2026-08-22 | v4.5.0 — PRs #187–#190 plus post-merge hardening | `3912bc9` | gates passed |
 | 2026-11-12 | v4.5.1 → v4.9.1 (86 commits) | `1f54153`, then `133651c` (lockfile) | gates passed; 6 conflicts resolved per policy; upstream's lockfile audited 8 high/1 critical against today's advisories, `npm audit fix` → 0/0 |
+| 2026-12-15 | v4.9.1 → v4.11.0 (125 commits) | `1acb6bf` | gates passed; 5 conflicts resolved per policy (calendar `sendUpdates` now upstream; drive `share` default-notify deviation kept; `notify` alias accepted; drive draft-only-email policy adapted). Pre-merge audit false positives for test-fixture credentials handled in `5eaee4f`. |
