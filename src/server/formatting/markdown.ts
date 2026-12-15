@@ -28,6 +28,32 @@ export interface HandlerResponse {
 
 import { sanitizeHtmlForAgent } from './html-sanitize.js';
 
+/** `1 week`, `2 days`, `25 hours`, `30 minutes`: the largest whole unit. */
+function reminderLead(minutes: number): string {
+  const units: Array<[number, string]> = [[10080, 'week'], [1440, 'day'], [60, 'hour']];
+  for (const [size, name] of units) {
+    if (minutes >= size && minutes % size === 0) {
+      const n = minutes / size;
+      return `${n} ${name}${n === 1 ? '' : 's'}`;
+    }
+  }
+  return `${minutes} minute${minutes === 1 ? '' : 's'}`;
+}
+
+/**
+ * An event's reminders as a person would say them: `popup 1 week before, email 1 day
+ * before`, `the calendar default`, or `none`. Undefined when the event carries no
+ * reminders field.
+ */
+export function describeReminders(reminders: unknown): string | undefined {
+  if (!reminders || typeof reminders !== 'object') return undefined;
+  const r = reminders as { useDefault?: unknown; overrides?: unknown };
+  if (r.useDefault === true) return 'the calendar default';
+  const overrides = Array.isArray(r.overrides) ? r.overrides as Array<{ method?: unknown; minutes?: unknown }> : [];
+  if (overrides.length === 0) return 'none';
+  return overrides.map((o) => `${String(o.method)} ${reminderLead(Number(o.minutes))} before`).join(', ');
+}
+
 export type EmailBodyFormat = 'plain' | 'html';
 
 /**
@@ -322,6 +348,52 @@ export function formatEmailDetail(
 
 // --- Calendar formatting ---
 
+/** Calendar event types other than `default`, as a person would name them. */
+const EVENT_TYPE_LABELS: Record<string, string> = {
+  outOfOffice: 'Out of office',
+  focusTime: 'Focus time',
+  workingLocation: 'Working location',
+  birthday: 'Birthday',
+  fromGmail: 'From Gmail',
+};
+
+/** How an event's type reads in a list or detail view; undefined for an ordinary event. */
+export function eventTypeLabel(event: Record<string, unknown>): string | undefined {
+  const type = event.eventType;
+  if (typeof type !== 'string' || type === 'default') return undefined;
+  return EVENT_TYPE_LABELS[type] ?? type;
+}
+
+/** The detail lines for a typed event's properties, as Google returned them. */
+export function eventTypeDetails(event: Record<string, unknown>): string[] {
+  const lines: string[] = [];
+  const props = (event.outOfOfficeProperties ?? event.focusTimeProperties) as Record<string, unknown> | undefined;
+  if (props?.autoDeclineMode) lines.push(`**Auto-decline:** ${props.autoDeclineMode}`);
+  if (props?.declineMessage) lines.push(`**Decline message:** ${props.declineMessage}`);
+  const chatStatus = (event.focusTimeProperties as Record<string, unknown> | undefined)?.chatStatus;
+  if (chatStatus) lines.push(`**Chat status:** ${chatStatus}`);
+
+  // A birthday event can also be an anniversary or another occasion from Contacts.
+  const bp = event.birthdayProperties as Record<string, unknown> | undefined;
+  if (bp?.type && bp.type !== 'birthday') lines.push(`**Occasion:** ${bp.type === 'custom' && bp.customTypeName ? bp.customTypeName : bp.type}`);
+
+  const wl = event.workingLocationProperties as Record<string, unknown> | undefined;
+  if (wl?.type) {
+    const where = wl.type === 'homeOffice' ? 'home'
+      : wl.type === 'customLocation' ? describeLocation(wl.customLocation, [])
+      : wl.type === 'officeLocation' ? describeLocation(wl.officeLocation, ['buildingId', 'floorId', 'floorSectionId', 'deskId'])
+      : String(wl.type);
+    lines.push(`**Working from:** ${where || String(wl.type)}`);
+  }
+  return lines;
+}
+
+function describeLocation(raw: unknown, fields: string[]): string {
+  const loc = (raw ?? {}) as Record<string, unknown>;
+  const parts = [loc.label, ...fields.map((f) => (loc[f] ? `${f} ${loc[f]}` : undefined))].filter(Boolean);
+  return parts.join(', ');
+}
+
 export function formatEventList(data: unknown): HandlerResponse {
   const raw = data as Record<string, unknown>;
   const items = (raw?.items ?? []) as Record<string, unknown>[];
@@ -342,7 +414,9 @@ export function formatEventList(data: unknown): HandlerResponse {
     const attendeeCount = Array.isArray(event.attendees) ? event.attendees.length : 0;
     const attendees = attendeeCount > 0 ? ` | ${attendeeCount} attendee${attendeeCount > 1 ? 's' : ''}` : '';
     const marker = eventMarker(start);
-    return `${marker} ${timeRange} | ${summary}${location}${attendees} _(${id})_`;
+    const typeLabel = eventTypeLabel(event);
+    const type = typeLabel ? ` | ${typeLabel}` : '';
+    return `${marker} ${timeRange} | ${summary}${type}${location}${attendees} _(${id})_`;
   });
 
   const text = `## Events (${items.length})\n\n${lines.join('\n')}`;
@@ -373,12 +447,18 @@ export function formatEventDetail(data: unknown): HandlerResponse {
         .find(e => e.entryPointType === 'video')?.uri as string | undefined
     : undefined;
 
+  // events.get answers for a deleted event too, with status "cancelled" (#269). Say so first,
+  // or the rest reads as a live event.
+  const deleted = event.status === 'cancelled';
   const parts: string[] = [
     `## ${summary}`,
     '',
+    ...(deleted ? ['**This event was deleted.** What follows is what it was; it is no longer on the calendar.', ''] : []),
     `**When:** ${isAllDay(event.start) ? formatAllDayRange(start, end) : formatTimeRange(start, end)}`,
   ];
 
+  const typeLabel = eventTypeLabel(event);
+  if (typeLabel) parts.push(`**Type:** ${typeLabel}`, ...eventTypeDetails(event));
   if (location) parts.push(`**Where:** ${location}`);
   if (organizer) parts.push(`**Organizer:** ${organizer}`);
   if (meetLink) parts.push(`**Meet:** ${meetLink}`);
@@ -387,6 +467,8 @@ export function formatEventDetail(data: unknown): HandlerResponse {
   if (recurrence.length > 0) parts.push(`**Repeats:** ${recurrence.join('; ')}`);
   const colorId = event.colorId ? String(event.colorId) : undefined;
   if (colorId) parts.push(`**Colour:** ${colorId}`);
+  const reminders = describeReminders(event.reminders);
+  if (reminders) parts.push(`**Reminders:** ${reminders}`);
 
   if (attendees.length > 0) {
     parts.push('', '**Attendees:**');
@@ -414,6 +496,7 @@ export function formatEventDetail(data: unknown): HandlerResponse {
       meetLink,
       ...(recurrence.length > 0 ? { recurrence } : {}),
       ...(colorId ? { colorId } : {}),
+      ...(deleted ? { status: 'cancelled' } : {}),
     },
   };
 }

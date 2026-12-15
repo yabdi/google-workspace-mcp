@@ -154,6 +154,29 @@ describe('token-service', () => {
       expect(mockFetch).toHaveBeenCalledTimes(2);
     });
 
+    // An account removed while a refresh is in flight must not get its token cached
+    // back when that refresh lands (ADR-205).
+    it('keeps a refresh that was in flight from caching its token afterwards', async () => {
+      let land!: (r: Response) => void;
+      mockFetch
+        .mockReturnValueOnce(new Promise<Response>(resolve => { land = resolve; }))
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ access_token: 'after-invalidate', expires_in: 3600 }),
+        } as Response);
+
+      const inFlight = getAccessToken('user@example.com');
+      await vi.waitFor(() => expect(mockFetch).toHaveBeenCalled());
+      invalidateToken('user@example.com');
+      land({
+        ok: true,
+        json: async () => ({ access_token: 'before-invalidate', expires_in: 3600 }),
+      } as Response);
+      await inFlight;
+
+      expect(await getAccessToken('user@example.com')).toBe('after-invalidate');
+    });
+
     it('does not affect other accounts', async () => {
       mockFetch
         .mockResolvedValueOnce({
@@ -175,5 +198,35 @@ describe('token-service', () => {
       expect(bToken).toBe('token-b');
       expect(mockFetch).toHaveBeenCalledTimes(2); // no new fetch for b
     });
+  });
+});
+
+describe('token refresh timeout', () => {
+  it('fails instead of hanging when the token endpoint stalls', async () => {
+    mockReadCredential.mockResolvedValue(TEST_CREDENTIAL);
+    _clearCache();
+    // Stands in for a 30s timeout that has already elapsed.
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValue(
+      AbortSignal.abort(new DOMException('timed out', 'TimeoutError')),
+    );
+    // A stalled server: never answers, only gives up when the caller aborts.
+    mockFetch.mockImplementation(((_url: unknown, init?: RequestInit) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+        if (init?.signal?.aborted) reject(init.signal.reason);
+      })) as typeof fetch);
+
+    try {
+      const guard = new Promise((resolve) => setTimeout(() => resolve('hung'), 2000));
+      const outcome = await Promise.race([
+        getAccessToken('stalled@example.com').catch((e) => e),
+        guard,
+      ]);
+
+      expect(outcome).toBeInstanceOf(TokenRefreshError);
+      expect((outcome as Error).message).toContain('timed out');
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 });

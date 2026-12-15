@@ -8,7 +8,7 @@ That page is generated from Google's [Discovery documents](https://developers.go
 
 ## Why a subset, and not everything?
 
-Because an agent has to *choose* among these, and every method it must consider is a method it can pick wrongly. A tool exposing all 257 methods is not more capable than one exposing 95 — it is harder to use correctly, and the descriptions alone would burn more context than most conversations can spare.
+Because an agent has to *choose* among these, and every method it must consider is a method it can pick wrongly. A tool exposing every method Google publishes is not more capable than one exposing the ones an agent needs ([API surface](api-surface.md) has the current counts) — it is harder to use correctly, and the descriptions alone would burn more context than most conversations can spare.
 
 Most of what's uncovered is genuinely not agent work: domain administration, delegation and forwarding settings, per-label colour management, push-notification watch channels, batch-import endpoints. The covered slice is the "do useful work in a conversation" set.
 
@@ -69,7 +69,7 @@ make check            # type-check, lint, test, build, smoke
 | Command | What it does |
 |---|---|
 | `npm run generate-api-surface` | Rewrites [api-surface.md](api-surface.md) from Google's live Discovery documents. |
-| `npm run generate-descriptor` | Regenerates `src/google/descriptor.json`. A CI drift gate runs this with `--check` and fails if the committed artifact is stale. |
+| `npm run generate-descriptor` | Regenerates `src/google/descriptor.json`. The CI drift gate ([descriptor-drift.yml](../.github/workflows/descriptor-drift.yml)) runs this with `--check` every week and fails if the committed artifact is stale. |
 | `make coverage` | Prints the coverage table, every uncovered operation, and every parameter gap in a covered operation. |
 | `make coverage-update` | Writes the result to `coverage-baseline.json`. |
 

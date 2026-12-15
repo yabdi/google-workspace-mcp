@@ -3,7 +3,7 @@
   "name": "io.github.aaronsb/google-workspace",
   "title": "Google Workspace",
   "description": "Give AI agents access to Gmail, Calendar, Drive, and more — multi-account, manifest-driven",
-  "version": "4.9.1",
+  "version": "4.11.0",
   "websiteUrl": "https://github.com/aaronsb/google-workspace-mcp#readme",
   "repository": {
     "url": "https://github.com/aaronsb/google-workspace-mcp",
@@ -14,7 +14,7 @@
     {
       "registryType": "npm",
       "identifier": "@aaronsb/google-workspace-mcp",
-      "version": "4.9.1",
+      "version": "4.11.0",
       "transport": {
         "type": "stdio"
       },
@@ -22,14 +22,14 @@
         {
           "name": "GOOGLE_CLIENT_ID",
           "description": "Google OAuth 2.0 Client ID (Desktop application)",
-          "required": true,
-          "sensitive": true
+          "isRequired": true,
+          "isSecret": true
         },
         {
           "name": "GOOGLE_CLIENT_SECRET",
           "description": "Google OAuth 2.0 Client Secret",
-          "required": true,
-          "sensitive": true
+          "isRequired": true,
+          "isSecret": true
         }
       ]
     }

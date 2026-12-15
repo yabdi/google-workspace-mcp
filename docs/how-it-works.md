@@ -12,8 +12,8 @@ Two phases. Google's API specification is acquired at **build time** and frozen 
 ```mermaid
 flowchart LR
     disco["Google Discovery<br>documents"] --> gen["descriptor generator<br>generate-descriptor.mjs"]
-    gen --> desc[("src/google/descriptor.json<br>257 methods · committed<br>paths · verbs · params · scopes")]
-    desc --> gate{{"CI drift gate<br>regenerate and compare"}}
+    gen --> desc[("src/google/descriptor.json<br>263 methods · committed<br>paths · verbs · params · scopes")]
+    desc --> gate{{"weekly CI drift gate<br>regenerate and compare"}}
 
     classDef external fill:#f6821f,color:#1a1a1a,stroke:#d97706
     classDef process  fill:#2d7d9a,color:#ffffff,stroke:#4a5568
@@ -48,7 +48,7 @@ flowchart LR
     class mcp inert
 ```
 
-**The descriptor** is generated from Google's Discovery documents and committed. A CI drift gate re-generates it and fails if the result differs, so the spec we dispatch against cannot silently fall behind Google.
+**The descriptor** is generated from Google's Discovery documents and committed. A CI drift gate ([descriptor-drift.yml](../.github/workflows/descriptor-drift.yml)) re-generates it every week, and on each pull request that changes it or its generator, and fails if the result differs. So when Google changes its surface, a red check says so within a week, rather than the spec we dispatch against falling behind without anyone noticing.
 
 **The client** (`src/google/client.ts`) is deliberately opinion-free: it builds the request Google's spec describes and returns exactly what Google returned. It does not reshape responses. All interpretation lives in patches and formatters, aimed at the MCP contract — which is what keeps "what Google said" and "what we chose to show" separable.
 
@@ -75,4 +75,4 @@ The server generates its API client from Google's own Discovery documents and ca
 
 On top of that sits the manifest-driven tool factory: adding an operation is a YAML edit, not a code change. The coverage mapper reads Google's real published surface, so "what we expose vs what exists" is a measured number.
 
-The reasoning behind this design, including what was verified and what it cost, is in **[ADR-103](docs/architecture/core/ADR-103-generate-a-google-api-descriptor-retire-the-gws-facade.md)**.
+The reasoning behind this design, including what was verified and what it cost, is in **[ADR-103](architecture/core/ADR-103-generate-a-google-api-descriptor-retire-the-gws-facade.md)**.

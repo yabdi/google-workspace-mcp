@@ -24,16 +24,17 @@ const handCodedSchemas: ToolSchema[] = [
         operation: {
           type: 'string',
           enum: ['list', 'authenticate', 'remove', 'status', 'refresh', 'scopes', 'capabilities'],
-          description: 'list: show all accounts | authenticate: add new account (opens browser) | remove: delete account and credentials | status: check token validity and scopes | refresh: renew credentials | scopes: re-auth with different services | capabilities: show available services, safety policies, and workspace status',
+          description: 'list: show all accounts | authenticate: add an account, or reconnect one (opens browser) | remove: revoke access at Google and delete everything this server holds for the account | status: check token validity and scopes | refresh: renew credentials | scopes: add services to the grant this install holds for the account (opens browser); services it already holds are kept unless replace is true | capabilities: show available services, safety policies, and workspace status. authenticate and scopes open Google\'s consent page in the browser window that was in front last, with the account named by email preselected, and wait up to 5 minutes for the person to approve it. Before calling, tell the person which account to approve; someone who keeps one Google account per browser profile should bring that profile\'s window to the front first.',
         },
-        email: { type: 'string', description: 'Required for remove, status, refresh, scopes' },
+        email: { type: 'string', description: 'Required for remove, status, refresh, scopes. For authenticate, optional: the account being reconnected. One this install holds, or held until Google refused its token, keeps every service at the access it has unless access is given; otherwise the account is added' },
         category: { type: 'string', enum: ['personal', 'work', 'other'], description: 'For authenticate (default: personal)' },
         description: { type: 'string', description: 'For authenticate — optional label' },
-        services: { type: 'string', description: 'For scopes (required) and authenticate (optional, default: all services) — comma-separated service names (e.g. gmail,drive,calendar,sheets)' },
+        services: { type: 'string', description: 'For scopes (required) and authenticate (optional) — comma-separated service names (e.g. gmail,drive,calendar,sheets). On authenticate, omit it to ask for every service when adding an account, or for exactly what the install holds when reconnecting one' },
+        replace: { type: 'boolean', description: "For scopes: set this install's grant to exactly the services listed, dropping the others it holds. Default false: listed services are added and the rest are kept at their level." },
         access: {
           type: 'string',
           enum: ['read', 'readwrite'],
-          description: "How much this account may do. 'readwrite' (default) is full access. 'read' asks Google for read-only permissions instead, so the account can look things up but cannot send, edit or delete. Some services have no read-only option — you will be told which before the browser opens, and nothing is authorized until you confirm.",
+          description: "How much this account may do. 'readwrite' is full access, and the default for an account the server has no record of; for a known account (email given) the default is the level it already has or had. 'read' asks Google for read-only permissions instead, so the account can look things up but cannot send, edit or delete. Some services have no read-only option — you will be told which before the browser opens, and nothing is authorized until you confirm.",
         },
         confirmWriteAccess: {
           type: 'boolean',
@@ -46,15 +47,16 @@ const handCodedSchemas: ToolSchema[] = [
   },
   {
     name: 'manage_workspace',
-    description: 'Manage files and directories in the workspace sandbox. Supports nested paths (e.g. "reports/q1/summary.csv"). The workspace is the exchange point for file operations (attachments, downloads, exports).',
+    description: 'Manage files and directories in the workspace sandbox. Each account has its own folder: attachments, downloads and exports land in the folder of the account that fetched them, and removing an account deletes its folder. Supports nested paths (e.g. "reports/q1/summary.csv").',
     inputSchema: {
       type: 'object',
       properties: {
         operation: {
           type: 'string',
           enum: ['list', 'read', 'write', 'delete', 'move', 'mkdir', 'compress', 'decompress'],
-          description: 'list: show files (recursive) | read: get file content | write: save content to file | delete: remove file or directory | move: move or rename a file/directory | mkdir: create a directory | compress: gzip a file | decompress: gunzip a file',
+          description: 'list: with email, the account\'s files (recursive; past 100 entries each directory is one line); without email, each account folder\'s file count and the older files, each directory one line; path lists one directory | read: get file content | write: save content to file | delete: remove file or directory | move: move or rename a file/directory | mkdir: create a directory | compress: gzip a file | decompress: gunzip a file',
         },
+        email: { type: 'string', description: "The account whose workspace folder to work in: a registered account, as manage_accounts list shows it (case does not matter). Required for write, move, mkdir, compress, decompress. For read, a name missing from the account's folder falls back to a file from before per-account folders. Omit it for list (every account folder, plus older files; path then lists a directory of older files), and for read or delete of a file from before per-account folders." },
         filename: { type: 'string', description: 'File path, may include directories (for read, write, delete, compress, decompress). E.g. "reports/q1/summary.csv"' },
         content: { type: 'string', description: 'File content to write (for write)' },
         path: { type: 'string', description: 'Directory path (for list: scope to subdirectory, for mkdir: directory to create)' },
@@ -98,15 +100,15 @@ const handCodedSchemas: ToolSchema[] = [
         value: { description: 'For json_set, json_insert: value to set or insert (any JSON type)' },
         // attach
         source: { type: 'string', description: 'For attach: file source (workspace or drive). For import: resource type (doc, email, sheet, drive_file).' },
-        filename: { type: 'string', description: 'For attach (workspace source): filename in workspace' },
+        filename: { type: 'string', description: "For attach (workspace source): filename in the account's workspace folder" },
         fileId: { type: 'string', description: 'For attach (drive source): Drive file ID. The file is downloaded into the workspace at attach time.' },
-        email: { type: 'string', description: 'For attach (drive source): account that can read the Drive file' },
+        email: { type: 'string', description: 'For attach: the account whose workspace folder holds the file (workspace source), or that can read the Drive file (drive source)' },
         refId: { type: 'string', description: 'For detach: attachment reference ID (att-1, att-2, etc.)' },
         // import
         sourceParams: { type: 'object', description: 'For import: source-specific parameters (e.g., { documentId, mode } for doc, { messageId } for email)' },
         // send
         target: { type: 'string', enum: ['email', 'email_draft', 'doc_create', 'doc_write', 'workspace', 'sheet_write', 'calendar_event', 'task_create'], description: 'For send: delivery target' },
-        targetParams: { type: 'object', description: 'For send: target-specific parameters (e.g., { email, to, subject } for email, { filename } for workspace)' },
+        targetParams: { type: 'object', description: 'For send: target-specific parameters (e.g., { email, to, subject } for email, { email, filename } for workspace)' },
         keep: { type: 'boolean', description: 'For send: keep scratchpad after successful send (default: true)' },
       },
       required: ['operation'],

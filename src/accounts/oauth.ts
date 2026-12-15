@@ -6,6 +6,10 @@ import { platform } from 'node:os';
 const GOOGLE_AUTH_URL = 'https://accounts.google.com/o/oauth2/auth';
 const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const GOOGLE_USERINFO_URL = 'https://www.googleapis.com/oauth2/v3/userinfo';
+const GOOGLE_REVOKE_URL = 'https://oauth2.googleapis.com/revoke';
+
+/** Where a user can see and revoke this app's access themselves. */
+export const GOOGLE_PERMISSIONS_URL = 'https://myaccount.google.com/permissions';
 
 const CALLBACK_TIMEOUT = 5 * 60_000; // 5 minutes
 
@@ -189,10 +193,12 @@ export async function runOAuthFlow(
   clientId: string,
   clientSecret: string,
   scopes: string[],
+  /** The account the consent page should preselect, when the request was built for one. */
+  loginHint?: string,
 ): Promise<OAuthResult> {
   const state = randomBytes(16).toString('hex');
 
-  const { code, redirectUri } = await listenForCallback(clientId, scopes, state);
+  const { code, redirectUri } = await listenForCallback(clientId, scopes, state, loginHint);
 
   // Exchange authorization code for tokens
   const tokenResponse = await fetch(GOOGLE_TOKEN_URL, {
@@ -222,7 +228,7 @@ export async function runOAuthFlow(
   if (!tokenData.refresh_token) {
     throw new Error(
       'No refresh_token returned. This usually means the user did not grant offline access. ' +
-      'Try revoking app access at https://myaccount.google.com/permissions and re-authenticating.',
+      `Try revoking app access at ${GOOGLE_PERMISSIONS_URL} and re-authenticating.`,
     );
   }
 
@@ -246,12 +252,43 @@ export async function runOAuthFlow(
   };
 }
 
+export type RevocationResult = { revoked: true } | { revoked: false; reason: string };
+
+/**
+ * Revoke a refresh token at Google, which ends the grant behind it and every access
+ * token issued from it.
+ *
+ * Never throws: a removal goes ahead locally whatever Google answers, so the caller
+ * needs the outcome, not an exception. The reason never contains the token.
+ */
+export async function revokeToken(refreshToken: string): Promise<RevocationResult> {
+  let response: Response;
+  try {
+    response = await fetch(GOOGLE_REVOKE_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ token: refreshToken }),
+    });
+  } catch (err) {
+    return { revoked: false, reason: `could not reach Google (${err instanceof Error ? err.message : String(err)})` };
+  }
+  if (response.ok) return { revoked: true };
+
+  // Google answers an unknown, expired or already revoked token with 400 invalid_token.
+  const body = await response.json().catch(() => ({})) as Record<string, unknown>;
+  const error = typeof body.error === 'string' ? body.error : undefined;
+  const description = typeof body.error_description === 'string' ? body.error_description : undefined;
+  const detail = [error, description].filter(Boolean).join(': ');
+  return { revoked: false, reason: `Google refused the revocation (${response.status}${detail ? `, ${detail}` : ''})` };
+}
+
 // --- Internal ---
 
 function listenForCallback(
   clientId: string,
   scopes: string[],
   state: string,
+  loginHint: string | undefined,
 ): Promise<{ code: string; redirectUri: string }> {
   return new Promise((resolve, reject) => {
     const server = createServer((req: IncomingMessage, res: ServerResponse) => {
@@ -310,7 +347,7 @@ function listenForCallback(
 
       redirectUri = `http://127.0.0.1:${addr.port}/callback`;
 
-      const authUrl = buildAuthUrl(clientId, redirectUri, scopes, state);
+      const authUrl = buildAuthUrl(clientId, redirectUri, scopes, state, loginHint);
       process.stderr.write(`[google-workspace-mcp] OAuth: opening browser for consent\n`);
       openBrowser(authUrl);
     });
@@ -322,11 +359,19 @@ function listenForCallback(
   });
 }
 
-function buildAuthUrl(
+/**
+ * The consent page URL. Without `select_account`, Google signs in as whichever account the
+ * browser used last and shows no chooser, so a change for any other account could not be
+ * completed. `login_hint` preselects the account a change was built for; the person can
+ * still pick another, which the caller then refuses or accepts. `consent` makes Google
+ * return a refresh token every time.
+ */
+export function buildAuthUrl(
   clientId: string,
   redirectUri: string,
   scopes: string[],
   state: string,
+  loginHint?: string,
 ): string {
   const params = new URLSearchParams({
     client_id: clientId,
@@ -334,8 +379,9 @@ function buildAuthUrl(
     response_type: 'code',
     scope: scopes.join(' '),
     access_type: 'offline',
-    prompt: 'consent',
+    prompt: 'select_account consent',
     state,
+    ...(loginHint ? { login_hint: loginHint } : {}),
   });
   return `${GOOGLE_AUTH_URL}?${params.toString()}`;
 }

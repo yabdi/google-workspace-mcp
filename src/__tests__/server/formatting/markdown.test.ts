@@ -268,6 +268,39 @@ describe('formatEventList', () => {
 });
 
 describe('formatEventDetail', () => {
+  // events.get returns a deleted event with status "cancelled" rather than a 404 (#269). It
+  // rendered as a live event, so a check with `get` before acting on it was misled.
+  it('says plainly when the event was deleted', () => {
+    const result = formatEventDetail({
+      id: 'gone-1', status: 'cancelled', summary: 'Away', eventType: 'outOfOffice',
+      start: { dateTime: '2027-03-06T06:00:00-06:00' }, end: { dateTime: '2027-03-06T07:00:00-06:00' },
+    });
+    expect(result.text.split('\n').slice(0, 3).join('\n')).toContain('This event was deleted');
+    expect(result.refs.status).toBe('cancelled');
+  });
+
+  it('says nothing about deletion for a live event', () => {
+    const result = formatEventDetail({
+      id: 'ev-1', status: 'confirmed', summary: 'Standup',
+      start: { dateTime: '2027-03-06T09:00:00-06:00' }, end: { dateTime: '2027-03-06T09:15:00-06:00' },
+    });
+    expect(result.text).not.toContain('deleted');
+  });
+
+  it('shows the reminder overrides an event has (#199)', () => {
+    const result = formatEventDetail({
+      summary: 'Dentist', start: { dateTime: '2026-05-04T09:00:00Z' }, end: { dateTime: '2026-05-04T09:30:00Z' },
+      reminders: { useDefault: false, overrides: [{ method: 'popup', minutes: 30 }, { method: 'email', minutes: 1500 }] },
+    });
+    expect(result.text).toContain('**Reminders:** popup 30 minutes before, email 25 hours before');
+  });
+
+  it('says when an event uses the calendar default reminders, and when it has none', () => {
+    const event = { summary: 'x', start: { dateTime: '2026-05-04T09:00:00Z' }, end: { dateTime: '2026-05-04T09:30:00Z' } };
+    expect(formatEventDetail({ ...event, reminders: { useDefault: true } }).text).toContain('**Reminders:** the calendar default');
+    expect(formatEventDetail({ ...event, reminders: { useDefault: false } }).text).toContain('**Reminders:** none');
+  });
+
   it('formats as prose with attendees and meet link', () => {
     const result = formatEventDetail({
       id: 'evt-1', summary: 'Meeting',
@@ -364,5 +397,58 @@ describe('formatFileDetail', () => {
     expect(result.text).toContain('**Owner:** user@test.com');
     expect(result.text).toContain('**Shared:** no');
     expect(result.refs.fileId).toBe('f-1');
+  });
+});
+
+describe('event types in event views', () => {
+  const ooo = {
+    id: 'e1', summary: 'Away', eventType: 'outOfOffice',
+    start: { dateTime: '2027-01-20T09:00:00Z' }, end: { dateTime: '2027-01-20T17:00:00Z' },
+    outOfOfficeProperties: { autoDeclineMode: 'declineAllConflictingInvitations', declineMessage: 'On leave' },
+  };
+
+  it('marks a typed event in a list, and leaves an ordinary one alone', () => {
+    const text = formatEventList({ items: [ooo, { ...ooo, id: 'e2', summary: 'Standup', eventType: 'default' }] }).text;
+    expect(text).toContain('| Away | Out of office');
+    expect(text).toContain('| Standup _(e2)_');
+  });
+
+  it('names a type it does not know by its id', () => {
+    expect(formatEventList({ items: [{ ...ooo, eventType: 'someNewType' }] }).text).toContain('| Away | someNewType');
+  });
+
+  it('shows the type and its properties in detail', () => {
+    const text = formatEventDetail(ooo).text;
+    expect(text).toContain('**Type:** Out of office');
+    expect(text).toContain('**Auto-decline:** declineAllConflictingInvitations');
+    expect(text).toContain('**Decline message:** On leave');
+  });
+
+  it('shows focus time chat status and an office working location', () => {
+    expect(formatEventDetail({ ...ooo, eventType: 'focusTime', outOfOfficeProperties: undefined,
+      focusTimeProperties: { autoDeclineMode: 'declineNone', chatStatus: 'doNotDisturb' } }).text)
+      .toContain('**Chat status:** doNotDisturb');
+    expect(formatEventDetail({ ...ooo, eventType: 'workingLocation', outOfOfficeProperties: undefined,
+      workingLocationProperties: { type: 'officeLocation', officeLocation: { label: 'HQ', deskId: 'd4' } } }).text)
+      .toContain('**Working from:** HQ, deskId d4');
+    expect(formatEventDetail({ ...ooo, eventType: 'workingLocation', outOfOfficeProperties: undefined,
+      workingLocationProperties: { type: 'homeOffice', homeOffice: {} } }).text.split('\n'))
+      .toContain('**Working from:** home');
+    expect(formatEventDetail({ ...ooo, eventType: 'workingLocation', outOfOfficeProperties: undefined,
+      workingLocationProperties: { type: 'customLocation', customLocation: { label: 'Cafe' } } }).text.split('\n'))
+      .toContain('**Working from:** Cafe');
+  });
+
+  it('shows focus time auto-decline, and the occasion of a birthday event', () => {
+    const focus = formatEventDetail({ ...ooo, eventType: 'focusTime', outOfOfficeProperties: undefined,
+      focusTimeProperties: { autoDeclineMode: 'declineOnlyNewConflictingInvitations', declineMessage: 'Heads down' } }).text;
+    expect(focus).toContain('**Auto-decline:** declineOnlyNewConflictingInvitations');
+    expect(focus).toContain('**Decline message:** Heads down');
+    const occasion = (props: Record<string, unknown>) => formatEventDetail({ ...ooo, eventType: 'birthday',
+      outOfOfficeProperties: undefined, birthdayProperties: props }).text.split('\n');
+    expect(occasion({ type: 'anniversary' })).toContain('**Occasion:** anniversary');
+    expect(occasion({ type: 'custom', customTypeName: 'Name day' })).toContain('**Occasion:** Name day');
+    expect(occasion({ type: 'other', customTypeName: 'Stale' })).toContain('**Occasion:** other');
+    expect(occasion({ type: 'birthday' }).some((l) => l.startsWith('**Occasion:**'))).toBe(false);
   });
 });

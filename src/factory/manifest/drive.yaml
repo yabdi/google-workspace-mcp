@@ -47,7 +47,7 @@ operations:
     params:
       filePath:
         type: string
-        description: "Local file path to upload"
+        description: "File in the account's workspace folder to upload (a name, or an absolute path inside that folder); falls back to a file from before per-account folders"
         required: true
       name:
         type: string
@@ -79,7 +79,7 @@ operations:
         required: true
       outputPath:
         type: string
-        description: "Local path to save the file"
+        description: "Where to save the file, relative to the account's workspace folder"
     defaults:
       alt: media
       supportsAllDrives: true
@@ -160,7 +160,7 @@ operations:
         required: true
       outputPath:
         type: string
-        description: "Local path to save the file"
+        description: "Where to save the file, relative to the account's workspace folder"
     defaults:
       supportsAllDrives: true
 
@@ -244,10 +244,12 @@ operations:
       sendNotificationEmail:
         type: boolean
         description: "Send the recipient a 'shared with you' notification email (default: true). Set false to share without emailing them — only relevant for type 'user' or 'group'."
-        default: true
       emailMessage:
         type: string
-        description: "Optional message to include in the notification email (sent only when sendNotificationEmail is true and the target is a user or group)."
+        description: "Optional message to include in the notification email (sent only when notification is not suppressed and the target is a user or group)."
+      notify:
+        type: boolean
+        description: "Alias for sendNotificationEmail (upstream name). If both are set, sendNotificationEmail takes precedence. Default is to email; true explicitly requests the email, false suppresses it. The draft-only-email safety policy refuses true."
     defaults:
       supportsAllDrives: true
 

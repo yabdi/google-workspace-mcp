@@ -18,6 +18,7 @@ import {
 } from '../server/handlers/__mocks__/fixtures.js';
 import { requestFor, queryOf } from '../support/request.js';
 import { calendarPatch } from '../../services/calendar/patch.js';
+import { loadManifest, buildResourceParams } from '../../factory/generator.js';
 import type { PatchContext } from '../../factory/types.js';
 
 function ctx(overrides: Partial<PatchContext> = {}): PatchContext {
@@ -657,9 +658,7 @@ describe('calendarPatch', () => {
       expect(service).toBe('calendar');
       expect(resourcePath).toBe('events.patch');
       expect(options).toMatchObject({ account: 'user@test.com' });
-      expect(params).toEqual({
-        calendarId: 'primary', eventId: 'evt-1', summary: 'New title', sendUpdates: 'all',
-      });
+      expect(params).toEqual({ calendarId: 'primary', eventId: 'evt-1', sendUpdates: 'all', summary: 'New title' });
 
       // The manifest-driven path would have sent an empty body and Google would
       // have returned 200 without applying anything. Assert the split explicitly.
@@ -677,7 +676,7 @@ describe('calendarPatch', () => {
         'user@test.com',
       );
 
-      const body = (await requestFor('calendar', 'events.patch', mockCall.mock.calls[0][2])).body!;
+      const body = (await requestFor('calendar', 'events.patch', mockCall.mock.calls.find((c) => c[1] === 'events.patch')![2])).body!;
       // The null counterpart is what lets events.patch clear an all-day event's
       // `date` fields; without it the merge leaves both shapes set and Google 400s.
       expect(body.start).toEqual({ dateTime: '2026-05-01T10:00:00Z', date: null });
@@ -691,7 +690,7 @@ describe('calendarPatch', () => {
         'user@test.com',
       );
 
-      const body = (await requestFor('calendar', 'events.patch', mockCall.mock.calls[0][2])).body!;
+      const body = (await requestFor('calendar', 'events.patch', mockCall.mock.calls.find((c) => c[1] === 'events.patch')![2])).body!;
       expect(body.start).toEqual({ date: '2026-07-12', dateTime: null });
       expect(body.end).toEqual({ date: '2026-07-15', dateTime: null });
     });
@@ -756,7 +755,9 @@ describe('calendarPatch', () => {
       expect(mockCall).toHaveBeenCalledTimes(1);
     });
 
-    it('does not spend a lookup when both start and end are supplied', async () => {
+    it('spends one read, to check the event declines nothing, when both start and end are supplied', async () => {
+      // A move of an event that declines conflicting invitations needs a preview (ADR-309),
+      // so its timing changes cost one read; the shape of the event needs no second one.
       mockCall.mockResolvedValue({ id: 'evt-1' });
 
       await calendarPatch.customHandlers!.update(
@@ -764,7 +765,7 @@ describe('calendarPatch', () => {
         'user@test.com',
       );
 
-      expect(mockCall).toHaveBeenCalledTimes(1);
+      expect(mockCall.mock.calls.map((c) => c[1])).toEqual(['events.get', 'events.patch']);
     });
 
     it('converts comma-separated attendees string into array of {email}', async () => {
@@ -774,7 +775,7 @@ describe('calendarPatch', () => {
         'user@test.com',
       );
 
-      const body = (await requestFor('calendar', 'events.patch', mockCall.mock.calls[0][2])).body!;
+      const body = (await requestFor('calendar', 'events.patch', mockCall.mock.calls.find((c) => c[1] === 'events.patch')![2])).body!;
       expect(body.attendees).toEqual([
         { email: 'a@b.com' },
         { email: 'c@d.com' },
@@ -793,7 +794,7 @@ describe('calendarPatch', () => {
       // wholesale), so read it off the params — an empty array in the body would
       // otherwise be indistinguishable from "absent" only if it were dropped.
       expect(mockCall.mock.calls[0][2].attendees).toEqual([]);
-      const body = (await requestFor('calendar', 'events.patch', mockCall.mock.calls[0][2])).body!;
+      const body = (await requestFor('calendar', 'events.patch', mockCall.mock.calls.find((c) => c[1] === 'events.patch')![2])).body!;
       expect(body.attendees).toEqual([]);
     });
 
@@ -980,11 +981,92 @@ describe('calendarPatch', () => {
       expect(mockCall).toHaveBeenCalledWith(
         'calendar',
         'events.delete',
-        { calendarId: 'primary', eventId: 'evt-1' },
+        { calendarId: 'primary', eventId: 'evt-1', sendUpdates: 'all' },
         expect.objectContaining({ account: 'user@test.com' }),
       );
       expect(result.text).toContain('Event deleted: evt-1');
       expect(result.refs.status).toBe('deleted');
+    });
+  });
+
+  describe('sendUpdates (who Google emails)', () => {
+    // Without sendUpdates the Calendar API emails nobody: an event created "with guests"
+    // has them on it, but no invitation goes out, and the call still returns 200.
+    // sendUpdates is a QUERY param on every event write, per the descriptor.
+
+    it('emails every guest on create by default', async () => {
+      mockCall.mockResolvedValue(calendarInsertResponse);
+      await calendarPatch.customHandlers!.create(
+        { summary: 'Review', start: 'X', end: 'Y', attendees: 'a@test.com, b@test.com' },
+        'user@test.com',
+      );
+
+      const request = await requestFor('calendar', 'events.insert', mockCall.mock.calls[0][2]);
+      expect(queryOf(request).sendUpdates).toBe('all');
+      expect(request.body!.sendUpdates).toBeUndefined();
+      expect(request.body!.attendees).toEqual([{ email: 'a@test.com' }, { email: 'b@test.com' }]);
+    });
+
+    it('passes the caller\'s choice through on create', async () => {
+      mockCall.mockResolvedValue(calendarInsertResponse);
+      await calendarPatch.customHandlers!.create(
+        { summary: 'Review', start: 'X', end: 'Y', attendees: 'a@test.com', sendUpdates: 'none' },
+        'user@test.com',
+      );
+
+      const request = await requestFor('calendar', 'events.insert', mockCall.mock.calls[0][2]);
+      expect(queryOf(request).sendUpdates).toBe('none');
+    });
+
+    it('emails guests about an update by default, and honours externalOnly', async () => {
+      mockCall.mockResolvedValue({ id: 'evt-1', summary: 'Moved' });
+      await calendarPatch.customHandlers!.update({ eventId: 'evt-1', summary: 'Moved' }, 'user@test.com');
+      await calendarPatch.customHandlers!.update(
+        { eventId: 'evt-1', summary: 'Moved', sendUpdates: 'externalOnly' }, 'user@test.com',
+      );
+
+      const first = await requestFor('calendar', 'events.patch', mockCall.mock.calls[0][2]);
+      expect(first.method).toBe('PATCH');
+      expect(queryOf(first).sendUpdates).toBe('all');
+      const second = await requestFor('calendar', 'events.patch', mockCall.mock.calls[1][2]);
+      expect(queryOf(second).sendUpdates).toBe('externalOnly');
+    });
+
+    it('carries sendUpdates through the full update that removes a Meet link', async () => {
+      mockCall
+        .mockResolvedValueOnce({ id: 'evt-1', summary: 'Standup', hangoutLink: 'https://meet.google.com/abc' })
+        .mockResolvedValueOnce({ id: 'evt-1', summary: 'Standup' });
+
+      await calendarPatch.customHandlers!.update(
+        { eventId: 'evt-1', meet: false, sendUpdates: 'none' }, 'user@test.com',
+      );
+
+      expect(mockCall.mock.calls[1][1]).toBe('events.update');
+      const request = await requestFor('calendar', 'events.update', mockCall.mock.calls[1][2]);
+      expect(queryOf(request).sendUpdates).toBe('none');
+    });
+
+    it('lets delete skip the cancellation email', async () => {
+      mockCall.mockResolvedValue({});
+      await calendarPatch.customHandlers!.delete({ eventId: 'evt-1', sendUpdates: 'none' }, 'user@test.com');
+
+      const request = await requestFor('calendar', 'events.delete', mockCall.mock.calls[0][2]);
+      expect(queryOf(request).sendUpdates).toBe('none');
+    });
+
+    it('rejects an unknown value before anything reaches Google', async () => {
+      await expect(calendarPatch.customHandlers!.create(
+        { summary: 'Review', start: 'X', end: 'Y', sendUpdates: 'everyone' }, 'user@test.com',
+      )).rejects.toThrow('sendUpdates must be one of all, externalOnly, none');
+      expect(mockCall).not.toHaveBeenCalled();
+    });
+
+    it('defaults to all on quickAdd, which the manifest maps straight to Google', async () => {
+      const quickAdd = loadManifest().services.calendar.operations.quickAdd;
+      const params = buildResourceParams(quickAdd, { text: 'Lunch with Alice tomorrow at noon' });
+
+      const request = await requestFor('calendar', 'events.quickAdd', params);
+      expect(queryOf(request).sendUpdates).toBe('all');
     });
   });
   describe('colour, recurrence and time zone', () => {
@@ -992,7 +1074,7 @@ describe('calendarPatch', () => {
     // `timeZone`; the tool used to drop all three. Asserted on what Google is sent.
     const base = { summary: 'Standup', start: '2026-05-04T09:00:00', end: '2026-05-04T09:15:00' };
     const bodyOf = async (resource: string) =>
-      (await requestFor('calendar', resource, mockCall.mock.calls[0][2])).body!;
+      (await requestFor('calendar', resource, mockCall.mock.calls.find((c) => c[1] === resource)![2])).body!;
 
     describe('create', () => {
       it('sends colorId when given', async () => {
@@ -1227,6 +1309,391 @@ describe('calendarPatch', () => {
         mockCall.mockResolvedValue({ id: 'evt-1', summary: 'Standup' });
         const res = await calendarPatch.customHandlers!.update({ eventId: 'evt-1', colorId: '3' }, 'user@test.com');
         expect(res.text).toContain('colorId');
+      });
+    });
+  });
+
+  describe('reminders (#199)', () => {
+    // Without these an event got the calendar's default notification and nothing else.
+    const base = { summary: 'Dentist', start: '2026-05-04T09:00:00', end: '2026-05-04T09:30:00' };
+    const bodyOf = async (resource: string) =>
+      (await requestFor('calendar', resource, mockCall.mock.calls.find((c) => c[1] === resource)![2])).body!;
+
+    it('sends reminder overrides on create, in the order given', async () => {
+      mockCall.mockResolvedValue(calendarInsertResponse);
+      const res = await calendarPatch.customHandlers!.create(
+        { ...base, reminders: 'popup:10080, popup:2880, email:1440' }, 'user@test.com');
+      expect((await bodyOf('events.insert')).reminders).toEqual({
+        useDefault: false,
+        overrides: [
+          { method: 'popup', minutes: 10080 },
+          { method: 'popup', minutes: 2880 },
+          { method: 'email', minutes: 1440 },
+        ],
+      });
+      expect(res.text).toContain('**Reminders:** popup 1 week before, popup 2 days before, email 1 day before');
+    });
+
+    it('leaves reminders out of create when not given, so the calendar default applies', async () => {
+      mockCall.mockResolvedValue(calendarInsertResponse);
+      await calendarPatch.customHandlers!.create(base, 'user@test.com');
+      expect(await bodyOf('events.insert')).not.toHaveProperty('reminders');
+    });
+
+    it('returns an event to the calendar default with "default"', async () => {
+      mockCall.mockResolvedValue({ id: 'evt-1', summary: 'Dentist' });
+      await calendarPatch.customHandlers!.update({ eventId: 'evt-1', reminders: 'default' }, 'user@test.com');
+      // events.patch merges objects, so the overrides are cleared explicitly.
+      expect(await bodyOf('events.patch')).toEqual({ reminders: { useDefault: true, overrides: [] } });
+    });
+
+    it('turns every reminder off with "none"', async () => {
+      mockCall.mockResolvedValue({ id: 'evt-1', summary: 'Dentist' });
+      const res = await calendarPatch.customHandlers!.update({ eventId: 'evt-1', reminders: 'none' }, 'user@test.com');
+      expect(await bodyOf('events.patch')).toEqual({ reminders: { useDefault: false, overrides: [] } });
+      expect(res.text).toContain('Fields changed:** reminders');
+    });
+
+    it('replaces the overrides on update', async () => {
+      mockCall.mockResolvedValue({ id: 'evt-1', summary: 'Dentist' });
+      await calendarPatch.customHandlers!.update({ eventId: 'evt-1', reminders: 'email:60' }, 'user@test.com');
+      expect(await bodyOf('events.patch')).toEqual({
+        reminders: { useDefault: false, overrides: [{ method: 'email', minutes: 60 }] },
+      });
+    });
+
+    it.each([
+      ['sms:10', 'method must be popup or email'],
+      ['popup', 'popup:MINUTES'],
+      ['popup:-5', 'between 0 and 40320'],
+      ['popup:40321', 'between 0 and 40320'],
+      ['popup:1.5', 'between 0 and 40320'],
+      ['popup:1,popup:2,popup:3,popup:4,popup:5,popup:6', 'at most 5'],
+    ])('refuses reminders %j before calling Google', async (bad, message) => {
+      await expect(calendarPatch.customHandlers!.create({ ...base, reminders: bad }, 'user@test.com'))
+        .rejects.toThrow(message);
+      await expect(calendarPatch.customHandlers!.update({ eventId: 'evt-1', reminders: bad }, 'user@test.com'))
+        .rejects.toThrow(message);
+      expect(mockCall).not.toHaveBeenCalled();
+    });
+
+    it('names reminders in the nothing-to-change error', async () => {
+      await expect(calendarPatch.customHandlers!.update({ eventId: 'evt-1' }, 'user@test.com'))
+        .rejects.toThrow('reminders');
+    });
+
+    it('declares reminders on create and update in the manifest', () => {
+      const ops = loadManifest().services.calendar.operations;
+      expect(ops.create.params?.reminders?.type).toBe('string');
+      expect(ops.update.params?.reminders?.type).toBe('string');
+    });
+  });
+
+  describe('event types', () => {
+    // Out of office, focus time, working location and birthday events: Google fixes the type at
+    // creation and refuses an event whose fixed fields are wrong. Asserted on what Google is sent.
+    const timed = { summary: 'Away', start: '2027-01-20T09:00:00Z', end: '2027-01-20T17:00:00Z' };
+    const bodyOf = async (resource: string) =>
+      (await requestFor('calendar', resource, mockCall.mock.calls.find((c) => c[1] === resource)![2])).body!;
+    const create = (params: Record<string, unknown>) =>
+      calendarPatch.customHandlers!.create(params, 'user@test.com');
+    const update = (params: Record<string, unknown>) =>
+      calendarPatch.customHandlers!.update({ eventId: 'evt-1', ...params }, 'user@test.com');
+
+    describe('create', () => {
+      it('sends no type for an ordinary event', async () => {
+        mockCall.mockResolvedValue(calendarInsertResponse);
+        await create(timed);
+        const body = await bodyOf('events.insert');
+        expect(body.eventType).toBeUndefined();
+        expect(body.transparency).toBeUndefined();
+      });
+
+      it('makes an out of office event that declines nothing', async () => {
+        mockCall.mockResolvedValue(calendarInsertResponse);
+        await create({ ...timed, eventType: 'outOfOffice' });
+        const body = await bodyOf('events.insert');
+        expect(body.eventType).toBe('outOfOffice');
+        expect(body.transparency).toBe('opaque');
+        expect(body.outOfOfficeProperties).toEqual({ autoDeclineMode: 'declineNone' });
+      });
+
+      it('makes a focus time event with its chat status, declining nothing', async () => {
+        mockCall.mockResolvedValue(calendarInsertResponse);
+        await create({ ...timed, eventType: 'focusTime', chatStatus: 'doNotDisturb' });
+        const body = await bodyOf('events.insert');
+        expect(body.eventType).toBe('focusTime');
+        expect(body.transparency).toBe('opaque');
+        expect(body.focusTimeProperties).toEqual({ autoDeclineMode: 'declineNone', chatStatus: 'doNotDisturb' });
+      });
+
+      it('makes a public, transparent home office working location', async () => {
+        mockCall.mockResolvedValue(calendarInsertResponse);
+        await create({ ...timed, eventType: 'workingLocation', workingLocation: 'homeOffice' });
+        const body = await bodyOf('events.insert');
+        expect(body.eventType).toBe('workingLocation');
+        expect(body.visibility).toBe('public');
+        expect(body.transparency).toBe('transparent');
+        expect(body.workingLocationProperties).toEqual({ type: 'homeOffice', homeOffice: {} });
+      });
+
+      it('maps the office fields onto officeLocation', async () => {
+        mockCall.mockResolvedValue(calendarInsertResponse);
+        await create({
+          ...timed, eventType: 'workingLocation', workingLocation: 'officeLocation',
+          workingLocationLabel: 'HQ', officeBuildingId: 'b1', officeFloorId: 'f2', officeFloorSectionId: 's3', officeDeskId: 'd4',
+        });
+        expect((await bodyOf('events.insert')).workingLocationProperties).toEqual({
+          type: 'officeLocation',
+          officeLocation: { label: 'HQ', buildingId: 'b1', floorId: 'f2', floorSectionId: 's3', deskId: 'd4' },
+        });
+      });
+
+      it('puts the label of a custom location on customLocation', async () => {
+        mockCall.mockResolvedValue(calendarInsertResponse);
+        await create({ ...timed, eventType: 'workingLocation', workingLocation: 'customLocation', workingLocationLabel: 'Cafe' });
+        expect((await bodyOf('events.insert')).workingLocationProperties)
+          .toEqual({ type: 'customLocation', customLocation: { label: 'Cafe' } });
+      });
+
+      it('sends only the office and custom fields given, with no nulls, on create', async () => {
+        mockCall.mockResolvedValue(calendarInsertResponse);
+        await create({ ...timed, eventType: 'workingLocation', workingLocation: 'officeLocation', workingLocationLabel: 'HQ' });
+        expect((await bodyOf('events.insert')).workingLocationProperties)
+          .toEqual({ type: 'officeLocation', officeLocation: { label: 'HQ' } });
+        mockCall.mockClear();
+        await create({ ...timed, eventType: 'workingLocation', workingLocation: 'customLocation' });
+        expect((await bodyOf('events.insert')).workingLocationProperties)
+          .toEqual({ type: 'customLocation', customLocation: {} });
+      });
+
+      it.each([
+        [{ eventType: 'workingLocation' }, 'workingLocation is required'],
+        [{ eventType: 'workingLocation', workingLocation: 'garage' }, 'workingLocation must be one of'],
+        [{ eventType: 'workingLocation', workingLocation: 'homeOffice', workingLocationLabel: 'x' }, 'homeOffice takes no label'],
+        [{ eventType: 'workingLocation', workingLocation: 'customLocation', officeDeskId: 'd' }, 'customLocation takes only workingLocationLabel'],
+        [{ eventType: 'outOfOffice', chatStatus: 'available' }, 'chatStatus applies only to focusTime'],
+        [{ eventType: 'focusTime', chatStatus: 'busy' }, 'chatStatus must be one of'],
+        [{ workingLocation: 'homeOffice' }, 'applies only to workingLocation'],
+        [{ eventType: 'outOfOffice', officeDeskId: 'd' }, 'officeDeskId applies only to workingLocation'],
+        [{ eventType: 'workingLocation', workingLocation: 'homeOffice', officeBuildingId: 'b' }, 'homeOffice takes no label or office fields (got officeBuildingId)'],
+        [{ eventType: 'fromGmail' }, 'cannot create them'],
+        [{ eventType: 'meeting' }, 'eventType must be one of'],
+        [{ eventType: 'birthday', recurrence: 'RRULE:FREQ=YEARLY;COUNT=5' }, 'leave recurrence out'],
+        [{ eventType: 'birthday', allDay: false }, 'A birthday is an all-day event'],
+        [{ eventTypes: 'outOfOffice' }, 'eventTypes filters `list`'],
+      ])('refuses %j before calling Google', async (extra, message) => {
+        await expect(create({ ...timed, ...extra })).rejects.toThrow(message);
+        expect(mockCall).not.toHaveBeenCalled();
+      });
+
+      it('makes a birthday a private, transparent, yearly single day, even without allDay', async () => {
+        mockCall.mockResolvedValue(calendarInsertResponse);
+        await create({ summary: 'Sam', start: '2027-01-25', eventType: 'birthday' });
+        const body = await bodyOf('events.insert');
+        expect(body.eventType).toBe('birthday');
+        expect(body.start).toEqual({ date: '2027-01-25' });
+        expect(body.end).toEqual({ date: '2027-01-26' });
+        expect(body.recurrence).toEqual(['RRULE:FREQ=YEARLY']);
+        expect(body.visibility).toBe('private');
+        expect(body.transparency).toBe('transparent');
+        expect(body.birthdayProperties).toEqual({ type: 'birthday' });
+      });
+
+      it('gives a 29 February birthday the rule Google requires', async () => {
+        mockCall.mockResolvedValue(calendarInsertResponse);
+        await create({ summary: 'Leap', start: '2028-02-29', eventType: 'birthday' });
+        expect((await bodyOf('events.insert')).recurrence).toEqual(['RRULE:FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=-1']);
+      });
+
+      it('gives a 29 February birthday given with a time the same rule', async () => {
+        mockCall.mockResolvedValue(calendarInsertResponse);
+        await create({ summary: 'Leap', start: '2028-02-29T10:00:00Z', eventType: 'birthday' });
+        const body = await bodyOf('events.insert');
+        expect(body.start).toEqual({ date: '2028-02-29' });
+        expect(body.recurrence).toEqual(['RRULE:FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=-1']);
+      });
+
+      it('takes eventType default as an ordinary event', async () => {
+        mockCall.mockResolvedValue(calendarInsertResponse);
+        await create({ ...timed, eventType: 'default' });
+        const body = await bodyOf('events.insert');
+        expect(body.eventType).toBeUndefined();
+        expect(body.transparency).toBeUndefined();
+      });
+
+      it('shows the yearly rule of a birthday in the response', async () => {
+        mockCall.mockResolvedValue(calendarInsertResponse);
+        const res = await create({ summary: 'Sam', start: '2027-01-25', eventType: 'birthday' });
+        expect(res.text).toContain('**Repeats:** RRULE:FREQ=YEARLY');
+        expect(res.refs.recurrence).toEqual(['RRULE:FREQ=YEARLY']);
+      });
+
+      it('names the type in the response', async () => {
+        mockCall.mockResolvedValue(calendarInsertResponse);
+        const res = await create({ ...timed, eventType: 'outOfOffice' });
+        expect(res.text).toContain('**Type:** Out of office');
+        expect(res.refs.eventType).toBe('outOfOffice');
+      });
+    });
+
+    describe('update', () => {
+      it('refuses to change the type, before calling Google', async () => {
+        await expect(update({ eventType: 'default' })).rejects.toThrow('eventType cannot change');
+        expect(mockCall).not.toHaveBeenCalled();
+      });
+
+      it('changes the chat status of a focus time event', async () => {
+        mockCall.mockResolvedValue({ id: 'evt-1' });
+        await update({ chatStatus: 'available' });
+        expect((await bodyOf('events.patch')).focusTimeProperties).toEqual({ chatStatus: 'available' });
+      });
+
+      it('replaces a working location whole, clearing the other kinds', async () => {
+        // events.patch merges nested objects: without the nulls, a home office changed to a
+        // custom location would keep its homeOffice object as well.
+        mockCall.mockResolvedValue({ id: 'evt-1' });
+        await update({ workingLocation: 'customLocation', workingLocationLabel: 'Cafe' });
+        expect((await bodyOf('events.patch')).workingLocationProperties).toEqual({
+          type: 'customLocation', customLocation: { label: 'Cafe' }, homeOffice: null, officeLocation: null,
+        });
+      });
+
+      it('clears the office details the caller left out, so the old desk does not stay', async () => {
+        mockCall.mockResolvedValue({ id: 'evt-1' });
+        await update({ workingLocation: 'officeLocation', workingLocationLabel: 'Annex' });
+        expect((await bodyOf('events.patch')).workingLocationProperties).toEqual({
+          type: 'officeLocation',
+          officeLocation: { label: 'Annex', buildingId: null, floorId: null, floorSectionId: null, deskId: null },
+          homeOffice: null, customLocation: null,
+        });
+      });
+
+      it('clears the office label the caller left out', async () => {
+        mockCall.mockResolvedValue({ id: 'evt-1' });
+        await update({ workingLocation: 'officeLocation', officeDeskId: 'd9' });
+        expect(((await bodyOf('events.patch')).workingLocationProperties as Record<string, unknown>).officeLocation)
+          .toEqual({ label: null, buildingId: null, floorId: null, floorSectionId: null, deskId: 'd9' });
+      });
+
+      it('clears the label of a custom location the caller left without one', async () => {
+        mockCall.mockResolvedValue({ id: 'evt-1' });
+        await update({ workingLocation: 'customLocation' });
+        expect(((await bodyOf('events.patch')).workingLocationProperties as Record<string, unknown>).customLocation)
+          .toEqual({ label: null });
+      });
+
+      it('refuses eventTypes, which filters lists and changes nothing here', async () => {
+        await expect(update({ eventTypes: 'focusTime' })).rejects.toThrow('changes nothing on update');
+        expect(mockCall).not.toHaveBeenCalled();
+      });
+
+      it('refuses an unknown chat status, before calling Google', async () => {
+        await expect(update({ chatStatus: 'busy' })).rejects.toThrow('chatStatus must be one of');
+        expect(mockCall).not.toHaveBeenCalled();
+      });
+
+      it('keeps the type and the rest of its properties when a Meet link is removed', async () => {
+        // Removal is a full events.update. Without eventType Google treats the body as a
+        // default event and refuses it ("focusTimeProperties requires an event type of focusTime").
+        mockCall
+          .mockResolvedValueOnce({
+            id: 'evt-1', eventType: 'focusTime',
+            focusTimeProperties: { autoDeclineMode: 'declineNone', declineMessage: 'Heads down', chatStatus: 'doNotDisturb' },
+          })
+          .mockResolvedValueOnce({ id: 'evt-1' });
+        await update({ meet: false, chatStatus: 'available' });
+        const params = mockCall.mock.calls[1][2];
+        expect(mockCall.mock.calls[1][1]).toBe('events.update');
+        expect(params.eventType).toBe('focusTime');
+        expect(params.focusTimeProperties)
+          .toEqual({ autoDeclineMode: 'declineNone', declineMessage: 'Heads down', chatStatus: 'available' });
+      });
+
+      it('refuses a working location field without the kind', async () => {
+        await expect(update({ workingLocationLabel: 'Cafe' })).rejects.toThrow('workingLocation is required');
+        expect(mockCall).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('list', () => {
+      it('refuses eventType, which list would otherwise drop and list every type', async () => {
+        await expect(calendarPatch.beforeExecute!.list({}, ctx({ params: { eventType: 'outOfOffice' } })))
+          .rejects.toThrow('pass eventTypes');
+      });
+
+      it('refuses eventType on the agenda too, before calling Google', async () => {
+        await expect(calendarPatch.customHandlers!.agenda({ eventType: 'outOfOffice' }, 'user@test.com'))
+          .rejects.toThrow('pass eventTypes');
+        expect(mockCall).not.toHaveBeenCalled();
+      });
+
+      it('sends no eventTypes from the agenda when none was given', async () => {
+        mockCall.mockImplementation(async (_s: string, resource: string) =>
+          resource === 'calendarList.list' ? { items: [{ id: 'primary@test.com', summary: 'Me' }] } : { items: [] });
+        await calendarPatch.customHandlers!.agenda({}, 'user@test.com');
+        const sent = mockCall.mock.calls.find((c) => c[1] === 'events.list')![2];
+        const request = await requestFor('calendar', 'events.list', sent);
+        expect(new URL(request.url).searchParams.has('eventTypes')).toBe(false);
+      });
+
+      it('marks a typed event in the agenda', async () => {
+        mockCall.mockImplementation(async (_s: string, resource: string) => {
+          if (resource === 'calendarList.list') return { items: [{ id: 'primary@test.com', summary: 'Me' }] };
+          if (resource === 'events.list') {
+            return { items: [
+              { id: 'e1', summary: 'Away', eventType: 'outOfOffice', start: { dateTime: '2026-07-12T09:00:00Z' }, end: { dateTime: '2026-07-12T17:00:00Z' } },
+              { id: 'e2', summary: 'Standup', eventType: 'default', start: { dateTime: '2026-07-12T18:00:00Z' }, end: { dateTime: '2026-07-12T18:15:00Z' } },
+            ] };
+          }
+          return {};
+        });
+        const text = (await calendarPatch.customHandlers!.agenda({}, 'user@test.com')).text;
+        expect(text).toContain('Away (Out of office)');
+        expect(text).toMatch(/Standup _\(Me\)_/);
+      });
+
+      it('filters the agenda by eventTypes, once per type', async () => {
+        mockCall.mockImplementation(async (_s: string, resource: string) =>
+          resource === 'calendarList.list' ? { items: [{ id: 'primary@test.com', summary: 'Me' }] } : { items: [] });
+        await calendarPatch.customHandlers!.agenda({ eventTypes: 'outOfOffice,focusTime' }, 'user@test.com');
+        const sent = mockCall.mock.calls.find((c) => c[1] === 'events.list')![2];
+        const request = await requestFor('calendar', 'events.list', sent);
+        expect(new URL(request.url).searchParams.getAll('eventTypes')).toEqual(['outOfOffice', 'focusTime']);
+      });
+
+      it('sends eventTypes once per type', async () => {
+        const list = loadManifest().services.calendar.operations.list;
+        const params = buildResourceParams(list, { eventTypes: 'outOfOffice, focusTime' });
+        const request = await requestFor('calendar', 'events.list', params);
+        expect(new URL(request.url).searchParams.getAll('eventTypes')).toEqual(['outOfOffice', 'focusTime']);
+      });
+    });
+
+    describe('quickAdd', () => {
+      it('refuses the event-type parameters, which quickAdd would drop', async () => {
+        await expect(calendarPatch.beforeExecute!.quickAdd({ text: 'Away tomorrow' },
+          ctx({ operation: 'quickAdd', params: { text: 'Away tomorrow', eventType: 'outOfOffice', officeDeskId: 'd' } })))
+          .rejects.toThrow('takes no eventType, officeDeskId; use create');
+      });
+
+      it.each(['eventType', 'eventTypes', 'chatStatus', 'workingLocation', 'workingLocationLabel',
+        'officeBuildingId', 'officeFloorId', 'officeFloorSectionId', 'officeDeskId'])('refuses %s on its own', async (name) => {
+        const params = { text: 'Away tomorrow', [name]: 'outOfOffice' };
+        await expect(calendarPatch.beforeExecute!.quickAdd({ text: 'Away tomorrow' },
+          ctx({ operation: 'quickAdd', params }))).rejects.toThrow(`takes no ${name};`);
+      });
+
+      it('takes eventType default, which is what quickAdd makes', async () => {
+        const params = { text: 'Lunch tomorrow at noon', eventType: 'default' };
+        await expect(calendarPatch.beforeExecute!.quickAdd({ text: params.text },
+          ctx({ operation: 'quickAdd', params }))).resolves.toEqual({ text: params.text });
+      });
+
+      it('passes an ordinary quickAdd through unchanged', async () => {
+        const params = { text: 'Lunch tomorrow at noon' };
+        await expect(calendarPatch.beforeExecute!.quickAdd(params,
+          ctx({ operation: 'quickAdd', params }))).resolves.toEqual(params);
       });
     });
   });
