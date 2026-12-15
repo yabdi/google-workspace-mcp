@@ -90,9 +90,9 @@ rather than bypassing the gate.
 
 ## Official Google MCP bridge
 
-`google-mcp-bridge.py` exposes Google's hosted Workspace MCP servers to DSH
-through the fork's existing OAuth credential file. It is fork-local migration
-tooling, not part of the upstream sync workflow. See
+`google-mcp-bridge.py` exposes Google's hosted Workspace MCP servers to DSH and
+opencode through the fork's existing OAuth credential file. It is fork-local
+migration tooling, not part of the upstream sync workflow. See
 [google-mcp-bridge.md](google-mcp-bridge.md) for endpoint/toolset choices.
 
 ## How the server is launched

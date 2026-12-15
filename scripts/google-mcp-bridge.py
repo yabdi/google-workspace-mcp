@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Minimal stdio -> streamable-HTTP bridge for Google Workspace MCP servers.
 
-DSH's MCP client does not perform OAuth. This bridge reuses the existing
-google-workspace-mcp authorized-user credential file, refreshes the access
-token, and forwards MCP JSON-RPC messages to one official Google MCP endpoint.
+DSH and opencode are wired to the official servers through this bridge. It
+reuses the existing google-workspace-mcp authorized-user credential file,
+refreshes the access token, and forwards MCP JSON-RPC messages to one official
+Google MCP endpoint.
 
 Usage:
     bridge.py https://gmailmcp.googleapis.com/mcp/v1
