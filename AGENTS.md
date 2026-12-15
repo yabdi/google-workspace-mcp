@@ -46,8 +46,8 @@ It enforces, in order:
 5. **Post-merge audit on the merged tree** (`scripts/audit-upstream.sh
    --worktree`): `npm install`, `npm audit` vs a **zero** baseline (auto
    `npm audit fix`; fail if still above), **`make check`** — the repo's own
-   full CI gate (typecheck, lint, gate checks, the whole test suite, build,
-   smoke, smoke-orphan), lockfile hygiene (registry.npmjs.org only, no
+   full CI gate (typecheck, lint, gate checks, doc links, the whole test suite,
+   build, smoke, smoke-orphan), lockfile hygiene (registry.npmjs.org only, no
    install scripts), no tracked credential files
 6. Commit the merge (including any audit-fix lockfile changes)
 7. MCP stdio smoke test on the built server
