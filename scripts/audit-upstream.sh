@@ -135,11 +135,27 @@ patterns = [
     re.compile(r'xox[baprs]-[A-Za-z0-9-]{10,}'),
 ]
 negation = re.compile(r'password:\s*false|passwordless|no\s+\w*TOKEN|no secret', re.I)
+# Test fixtures legitimately set env vars / OAuth response fields to obvious
+# dummy values. Allow only those exact values and only inside test files, so a
+# real credential or a production assignment still trips the gate.
+test_file = re.compile(r'(^|/)(?:__tests__|tests?)(/|$)|\.(?:test|spec)\.[cm]?[jt]sx?$')
+test_placeholder = re.compile(
+    r"(?:"
+    r"GOOGLE_CLIENT_(?:ID|SECRET)\s*=\s*['\"](?:test-secret|test-id|client-id|client-secret)['\"]"
+    r"|(?:refresh_token|access_token|client_secret)\s*:\s*['\"](?:refresh-new|after-invalidate|before-invalidate|client-secret)['\"]"
+    r")"
+)
 
+current_file = ''
 for lineno, line in enumerate(diff.splitlines(), 1):
+    if line.startswith('+++ b/'):
+        current_file = line[6:]
+        continue
     if not line.startswith('+'):
         continue
     if any(p.search(line) for p in patterns) and not negation.search(line):
+        if test_file.search(current_file) and test_placeholder.search(line):
+            continue
         print(f'{lineno}: {line.rstrip()}')
 PY
 )"
