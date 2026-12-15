@@ -131,6 +131,10 @@ none of it is something `aaronsb/google-workspace-mcp` would adopt. If
 upstream ever wants an audit-gated sync, it must be written fresh for
 upstream, not this fork's scripts.
 
+`scripts/google-mcp-bridge.py` and `scripts/google-mcp-bridge.md` are also
+fork-local migration tooling. They target this machine's OAuth credential file
+and Google's hosted MCP servers; never open an upstream PR for them.
+
 ## Sync log
 
 | Date | Upstream | Fork merge | Result |

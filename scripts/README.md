@@ -58,7 +58,7 @@ script aborts there, resolve by hand using the policy in `FORK-NOTES.md`
 order:
 
 ```bash
-./scripts/audit-upstream.sh --range HEAD..upstream/main   # step 3 — must PASS
+./scripts/audit-upstream.sh --range                        # step 3 — merge-base..upstream/main, must PASS
 git merge --no-commit --no-ff upstream/main               # step 4 — leaves conflicts for you
 #   resolve every conflicted file per the policy, then:
 make check                                                 # merged tree builds + passes tests
@@ -87,6 +87,13 @@ fixtures that set the exact dummy values (`test-secret`, `test-id`,
 assignment or a real value still trips the gate. If a sync blocks on a new
 false positive, extend the negation or the shape list in `audit-upstream.sh`
 rather than bypassing the gate.
+
+## Official Google MCP bridge
+
+`google-mcp-bridge.py` exposes Google's hosted Workspace MCP servers to DSH
+through the fork's existing OAuth credential file. It is fork-local migration
+tooling, not part of the upstream sync workflow. See
+[google-mcp-bridge.md](google-mcp-bridge.md) for endpoint/toolset choices.
 
 ## How the server is launched
 
